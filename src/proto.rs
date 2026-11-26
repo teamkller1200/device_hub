@@ -7,6 +7,11 @@ use hidapi::{HidApi, HidDevice};
 use std::time::{Duration, Instant};
 
 pub type Res<T> = Result<T, String>;
+
+/// デバイス一覧を取り直して開く (抜き挿し後は以前のハンドルが使えないため).
+pub fn reopen<T>(open: fn(&HidApi) -> Res<T>) -> Res<T> {
+    HidApi::new().map_err(|e| e.to_string()).and_then(|api| open(&api))
+}
 fn e<E: std::fmt::Display>(x: E) -> String {
     x.to_string()
 }
@@ -17,6 +22,8 @@ const RZ_PID: u16 = 0x0257;
 const RZ_TID: u8 = 0x1F;
 const VARSTORE: u8 = 0x01;
 const BACKLIGHT: u8 = 0x05;
+/// ゲームモードは LED 番号 0x08 の点灯状態として読み書きする (OpenRazer の GAME_LED)
+const GAME_LED: u8 = 0x08;
 
 pub fn razer_packet(cls: u8, cmd: u8, size: u8, args: &[u8]) -> [u8; 90] {
     let mut r = [0u8; 90];
@@ -90,6 +97,12 @@ impl Razer {
     }
     pub fn effect_spectrum(&self) -> Res<()> {
         self.cmd(0x0F, 0x02, 0x06, &[VARSTORE, BACKLIGHT, 0x03]).map(drop)
+    }
+    pub fn game_mode(&self) -> Res<bool> {
+        Ok(self.cmd(0x03, 0x80, 0x03, &[VARSTORE, GAME_LED])?[10] == 1)
+    }
+    pub fn set_game_mode(&self, on: bool) -> Res<()> {
+        self.cmd(0x03, 0x00, 0x03, &[VARSTORE, GAME_LED, on as u8]).map(drop)
     }
     pub fn effect_wave(&self) -> Res<()> {
         self.cmd(0x0F, 0x02, 0x06, &[VARSTORE, BACKLIGHT, 0x04, 1, 0x28]).map(drop)

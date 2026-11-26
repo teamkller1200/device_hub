@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 //! Razer Huntsman Mini + HyperX Pulsefire Haste Wireless を一か所で管理する (egui, Fluent 風デザイン).
+mod gamekeys;
 mod notify;
 mod proto;
+mod settings;
 mod single;
 mod startup;
 mod tray;
@@ -10,7 +12,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout, Margin,
     RichText, Sense, Stroke, Theme, Ui, vec2,
 };
-use proto::{HX_POLL, HyperX, Razer, Res};
+use proto::{HX_POLL, HyperX, Razer, Res, reopen};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -262,10 +264,6 @@ fn accent_button(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 // ------------------------------------------------------------ 状態
-/// デバイス一覧を取り直して開く (抜き挿し後は以前のハンドルが使えないため).
-fn reopen<T>(open: fn(&hidapi::HidApi) -> Res<T>) -> Res<T> {
-    hidapi::HidApi::new().map_err(|e| e.to_string()).and_then(|api| open(&api))
-}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -317,6 +315,9 @@ struct DeviceHub {
     /// この残量 (%) 以下で通知。0 はオフ
     low_threshold: u8,
     low_notified: bool,
+    /// ゲームモード中に止める組み合わせ (gamekeys::ALT_TAB など) と、追加のキー (仮想キーコード)
+    game_presets: u32,
+    game_keys: Vec<u32>,
 }
 
 impl DeviceHub {
@@ -343,6 +344,8 @@ impl DeviceHub {
             autostart: startup::enabled(),
             low_threshold: notify::threshold(),
             low_notified: false,
+            game_presets: settings::get_u32("GameBlockPresets").unwrap_or(gamekeys::DEFAULT_PRESETS),
+            game_keys: gamekeys::parse_keys(&settings::get_string("GameBlockKeys").unwrap_or_default()),
             hide_frames: if std::env::args().any(|a| a == startup::MINIMIZED_ARG) { 2 } else { 0 },
         };
         let a = s.rz_load();
@@ -351,8 +354,21 @@ impl DeviceHub {
         if let Err(e) = a.and(b) {
             s.report(Err(e));
         }
+        gamekeys::set_presets(s.game_presets);
+        gamekeys::set_keys(&s.game_keys);
         s.update_tray();
         s
+    }
+
+    fn save_game_keys(&mut self) {
+        gamekeys::set_presets(self.game_presets);
+        gamekeys::set_keys(&self.game_keys);
+        let keys = self.game_keys.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let r = settings::set_u32("GameBlockPresets", self.game_presets)
+            .and_then(|_| settings::set_string("GameBlockKeys", &keys));
+        if let Err(e) = r {
+            self.report(Err(format!("設定を保存できませんでした: {e}")));
+        }
     }
 
     fn report(&mut self, r: Res<String>) {
@@ -623,6 +639,70 @@ impl DeviceHub {
         if apply_bri {
             let r = self.rz.as_ref().map_err(Clone::clone).and_then(|rz| rz.set_brightness(self.rz_bri));
             self.report(r.map(|_| format!("明るさを {bri:.0}% にしました")));
+        }
+        self.game_mode_card(ui);
+    }
+
+    fn game_mode_card(&mut self, ui: &mut Ui) {
+        let p = pal(ui);
+        if let Some(vk) = gamekeys::take_captured() {
+            if !self.game_keys.contains(&vk) {
+                self.game_keys.push(vk);
+                self.save_game_keys();
+            }
+        }
+        let mut on = gamekeys::game_on();
+        let mut changed_on = false;
+        let mut presets = self.game_presets;
+        let mut remove = None;
+        card(ui, "ゲームモード", |ui| {
+            row(ui, "ゲームモード", "Fn + U でも切り替えられます", |ui| {
+                changed_on = toggle(ui, &mut on).changed();
+            });
+            ui.separator();
+            stacked(ui, "ゲームモード中に無効にするキー", "Windows キーは、ゲームモード中はキーボード自身が常に無効にします");
+            ui.add_space(4.0);
+            for (flag, name, desc) in gamekeys::PRESETS {
+                row(ui, name, desc, |ui| {
+                    let mut v = presets & flag != 0;
+                    if toggle(ui, &mut v).changed() {
+                        presets ^= flag;
+                    }
+                });
+            }
+            ui.separator();
+            stacked(ui, "その他のキー", "追加したキーは、ゲームモード中ずっと無効になります");
+            ui.horizontal_wrapped(|ui| {
+                for (i, &vk) in self.game_keys.iter().enumerate() {
+                    let b = egui::Button::new(format!("{}   ×", gamekeys::key_name(vk))).min_size(vec2(0.0, 30.0));
+                    if ui.add(b).on_hover_text("クリックで削除").clicked() {
+                        remove = Some(i);
+                    }
+                }
+                if gamekeys::capturing() {
+                    ui.label(RichText::new("追加するキーを押してください…").color(p.accent));
+                    if ui.button("キャンセル").clicked() {
+                        gamekeys::cancel_capture();
+                    }
+                } else if ui.add(egui::Button::new("＋ キーを追加").min_size(vec2(0.0, 30.0))).clicked() {
+                    gamekeys::start_capture();
+                }
+            });
+        });
+        if changed_on {
+            let r = self.rz.as_ref().map_err(Clone::clone).and_then(|rz| rz.set_game_mode(on));
+            if r.is_ok() {
+                gamekeys::set_game_on(on);
+            }
+            self.report(r.map(|_| format!("ゲームモードを{}にしました", if on { "オン" } else { "オフ" })));
+        }
+        if let Some(i) = remove {
+            self.game_keys.remove(i);
+            self.save_game_keys();
+        }
+        if presets != self.game_presets {
+            self.game_presets = presets;
+            self.save_game_keys();
         }
     }
 
@@ -901,6 +981,7 @@ fn main() -> eframe::Result {
                 let _ = tx.send(tray::TrayCmd::Show);
                 ctx.request_repaint();
             });
+            gamekeys::start(cc.egui_ctx.clone());
             cc.egui_ctx.request_repaint(); // 非表示起動でも logic を回して定期取得を始める
             Ok(Box::new(DeviceHub::new(tray, cmds)))
         }),

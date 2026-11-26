@@ -1,10 +1,10 @@
 //! 充電残量が少なくなったときの Windows 通知 (トースト) と、そのしきい値の保存.
+use crate::settings;
 use tauri_winrt_notification::Toast;
 use windows_registry::CURRENT_USER;
 
 /// 通知の送り主として表示されるアプリ ID。HKCU に登録すれば、ショートカット無しでも名前付きで出せる
 const APP_ID: &str = "DeviceHub";
-const SETTINGS: &str = r"Software\DeviceHub";
 const THRESHOLD: &str = "LowBatteryPercent";
 /// 一度通知したら、充電するか、しきい値よりこれだけ回復するまで再通知しない (15↔16% の行き来で連発しないため)
 const REARM_MARGIN: u8 = 5;
@@ -12,15 +12,11 @@ pub const DEFAULT_THRESHOLD: u8 = 20;
 
 /// 保存されたしきい値 (%)。0 は通知オフ。未保存なら既定値.
 pub fn threshold() -> u8 {
-    CURRENT_USER
-        .open(SETTINGS)
-        .and_then(|k| k.get_u32(THRESHOLD))
-        .map(|v| v.min(100) as u8)
-        .unwrap_or(DEFAULT_THRESHOLD)
+    settings::get_u32(THRESHOLD).map_or(DEFAULT_THRESHOLD, |v| v.min(100) as u8)
 }
 
 pub fn set_threshold(v: u8) -> Result<(), String> {
-    CURRENT_USER.create(SETTINGS).and_then(|k| k.set_u32(THRESHOLD, v as u32)).map_err(|e| e.to_string())
+    settings::set_u32(THRESHOLD, v as u32)
 }
 
 /// 通知すべきかを決め、`notified` (今回の低残量で通知済みか) を更新する.
