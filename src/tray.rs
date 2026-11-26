@@ -1,6 +1,6 @@
 //! タスクトレイ: 32x32 RGBA に充電量の数字と残量バーを描き、クリック/メニューを UI に伝える.
 use eframe::egui;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Sender;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -95,13 +95,12 @@ pub enum TrayCmd {
 pub struct Tray {
     icon: TrayIcon,
     shown: Option<(Option<u8>, bool, String)>,
-    pub cmds: Receiver<TrayCmd>,
 }
 
 impl Tray {
     /// イベントループのスレッド (eframe の起動コールバック内) で作ること.
     /// 左クリックで「開く」、右クリックでメニュー (開く / 終了)。
-    pub fn new(ctx: &egui::Context) -> Option<Self> {
+    pub fn new(ctx: &egui::Context, tx: Sender<TrayCmd>) -> Option<Self> {
         let menu = Menu::with_items(&[
             &MenuItem::with_id("open", "開く", true, None),
             &PredefinedMenuItem::separator(),
@@ -117,7 +116,6 @@ impl Tray {
             .ok()?;
 
         // ウィンドウが隠れている間は UI が止まっているので、イベントのたびに起こす
-        let (tx, cmds) = channel();
         let (tx2, ctx2) = (tx.clone(), ctx.clone());
         let ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |e| {
@@ -135,7 +133,7 @@ impl Tray {
             let _ = tx2.send(cmd);
             ctx2.request_repaint();
         })));
-        Some(Self { icon, shown: None, cmds })
+        Some(Self { icon, shown: None })
     }
 
     /// 変化があった時だけアイコンとツールチップを差し替える.

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Razer Huntsman Mini + HyperX Pulsefire Haste Wireless を一か所で管理する (egui, Fluent 風デザイン).
 mod proto;
+mod single;
 mod startup;
 mod tray;
 
@@ -296,6 +297,8 @@ struct DeviceHub {
     hx_edit: Option<HxState>,
     hx_led_dirty: bool,
     tray: Option<tray::Tray>,
+    /// トレイと 2 回目の起動からの指示
+    cmds: std::sync::mpsc::Receiver<tray::TrayCmd>,
     last_poll: Instant,
     /// トレイの「終了」で true。これ以外の閉じる操作はトレイに隠すだけ
     quitting: bool,
@@ -305,7 +308,7 @@ struct DeviceHub {
 }
 
 impl DeviceHub {
-    fn new(tray: Option<tray::Tray>) -> Self {
+    fn new(tray: Option<tray::Tray>, cmds: std::sync::mpsc::Receiver<tray::TrayCmd>) -> Self {
         let (rz, hx) = match hidapi::HidApi::new() {
             Ok(api) => (Razer::open(&api), HyperX::open(&api)),
             Err(e) => (Err(e.to_string()), Err(e.to_string())),
@@ -325,6 +328,7 @@ impl DeviceHub {
             hx_edit: None,
             hx_led_dirty: false,
             tray,
+            cmds,
             last_poll: Instant::now(),
             quitting: false,
             autostart: startup::enabled(),
@@ -675,7 +679,7 @@ impl eframe::App for DeviceHub {
     // ウィンドウを最小化していても呼ばれるので、充電量の取得とトレイ更新はここで行う
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         use egui::ViewportCommand as V;
-        while let Some(cmd) = self.tray.as_ref().and_then(|t| t.cmds.try_recv().ok()) {
+        while let Ok(cmd) = self.cmds.try_recv() {
             match cmd {
                 tray::TrayCmd::Show => {
                     ctx.send_viewport_cmd(V::Visible(true));
@@ -790,12 +794,15 @@ impl eframe::App for DeviceHub {
 }
 
 fn main() -> eframe::Result {
+    let minimized = std::env::args().any(|a| a == startup::MINIMIZED_ARG);
+    // 既に起動中なら、そちらのウィンドウを出してもらって終わる (自動起動の重複は何もしない)
+    let Some(instance) = single::claim(!minimized) else { return Ok(()) };
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Device Hub")
             .with_inner_size([920.0, 680.0])
             .with_min_inner_size([780.0, 520.0])
-            .with_visible(!std::env::args().any(|a| a == startup::MINIMIZED_ARG)),
+            .with_visible(!minimized),
         ..Default::default()
     };
     eframe::run_native(
@@ -804,9 +811,15 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
             setup_style(&cc.egui_ctx);
-            let tray = tray::Tray::new(&cc.egui_ctx);
+            let (tx, cmds) = std::sync::mpsc::channel();
+            let tray = tray::Tray::new(&cc.egui_ctx, tx.clone());
+            let ctx = cc.egui_ctx.clone();
+            instance.listen(move || {
+                let _ = tx.send(tray::TrayCmd::Show);
+                ctx.request_repaint();
+            });
             cc.egui_ctx.request_repaint(); // 非表示起動でも logic を回して定期取得を始める
-            Ok(Box::new(DeviceHub::new(tray)))
+            Ok(Box::new(DeviceHub::new(tray, cmds)))
         }),
     )
 }

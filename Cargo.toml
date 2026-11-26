@@ -8,3 +8,4 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "defa
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 tray-icon = "0.27"
 windows-registry = "0.100"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
