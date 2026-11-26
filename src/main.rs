@@ -261,6 +261,11 @@ fn accent_button(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 // ------------------------------------------------------------ 状態
+/// デバイス一覧を取り直して開く (抜き挿し後は以前のハンドルが使えないため).
+fn reopen<T>(open: fn(&hidapi::HidApi) -> Res<T>) -> Res<T> {
+    hidapi::HidApi::new().map_err(|e| e.to_string()).and_then(|api| open(&api))
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Keyboard,
@@ -269,10 +274,13 @@ enum Page {
 
 const FX: [&str; 5] = ["単色", "呼吸", "スペクトラム", "ウェーブ", "消灯"];
 
+const CHARGE: [&str; 3] = ["放電中", "充電中", "満充電"];
+
 #[derive(Clone, PartialEq)]
 struct HxState {
     battery: u8,
-    charge: &'static str,
+    /// 0=放電中 1=充電中 2=満充電
+    charge: u8,
     active: usize,
     enabled: [bool; 5],
     dpi: [u32; 5],
@@ -309,10 +317,7 @@ struct DeviceHub {
 
 impl DeviceHub {
     fn new(tray: Option<tray::Tray>, cmds: std::sync::mpsc::Receiver<tray::TrayCmd>) -> Self {
-        let (rz, hx) = match hidapi::HidApi::new() {
-            Ok(api) => (Razer::open(&api), HyperX::open(&api)),
-            Err(e) => (Err(e.to_string()), Err(e.to_string())),
-        };
+        let (rz, hx) = (reopen(Razer::open), reopen(HyperX::open));
         let mut s = Self {
             page: Page::Keyboard,
             toast: None,
@@ -402,13 +407,18 @@ impl DeviceHub {
 
     /// 定期取得: バッテリーだけ読む (編集中の値は触らない)。まだ未読込なら全部読む.
     fn hx_poll_battery(&mut self) {
+        // 抜き挿しや PC のスリープ復帰で切れたハンドルは、ここで開き直す
+        if self.hx.is_err() {
+            self.hx = reopen(HyperX::open);
+        }
         let Ok(hx) = &self.hx else { return };
         match hx.awake() {
             Ok(false) => self.hx_asleep = true,
-            Ok(true) if self.hx_edit.is_none() || self.hx_asleep => {
+            Ok(true) if self.hx_edit.is_none() => {
                 let _ = self.hx_load();
             }
             Ok(true) => {
+                self.hx_asleep = false;
                 if let Ok((b, c)) = hx.battery() {
                     for s in [&mut self.hx_edit, &mut self.hx_saved].into_iter().flatten() {
                         s.battery = b;
@@ -416,8 +426,30 @@ impl DeviceHub {
                     }
                 }
             }
-            Err(_) => {}
+            // 46 はドングル自身が答えるので、失敗はドングルとの通信が切れたということ。次回開き直す
+            Err(e) => self.hx = Err(e),
         }
+    }
+
+    /// 「再読込」: 切れていたら開き直し、読めなければもう一度だけ開き直して読む.
+    fn hx_reload(&mut self) -> Res<String> {
+        if self.hx.is_err() {
+            self.hx = reopen(HyperX::open);
+        }
+        self.hx_load().or_else(|_| {
+            self.hx = reopen(HyperX::open);
+            self.hx_load()
+        })
+    }
+
+    fn rz_reload(&mut self) -> Res<String> {
+        if self.rz.is_err() {
+            self.rz = reopen(Razer::open);
+        }
+        self.rz_load().or_else(|_| {
+            self.rz = reopen(Razer::open);
+            self.rz_load()
+        })
     }
 
     fn update_tray(&mut self) {
@@ -425,7 +457,7 @@ impl DeviceHub {
             (Err(_), _) => (None, false, "HyperX: 未接続".to_string()),
             _ if self.hx_asleep => (None, false, "HyperX: スリープ中".into()),
             (Ok(_), Some(s)) => {
-                (Some(s.battery), s.charge == "充電中", format!("HyperX Pulsefire Haste: {}%（{}）", s.battery, s.charge))
+                (Some(s.battery), s.charge == 1, format!("HyperX Pulsefire Haste: {}%（{}）", s.battery, CHARGE[s.charge as usize]))
             }
             _ => (None, false, "HyperX: 応答なし".into()),
         };
@@ -517,7 +549,7 @@ impl DeviceHub {
             None => "未接続".into(),
         };
         if self.header(ui, "Razer Huntsman Mini", &sub) {
-            let r = self.rz_load();
+            let r = self.rz_reload();
             self.report(r);
         }
         if let Err(e) = &self.rz {
@@ -575,11 +607,11 @@ impl DeviceHub {
         let sub = match (&self.hx, &self.hx_edit, self.hx_asleep) {
             (Err(_), ..) => "未接続".into(),
             (_, _, true) => "スリープ中".into(),
-            (_, Some(s), _) => format!("バッテリー {}%  ·  {}", s.battery, s.charge),
+            (_, Some(s), _) => format!("バッテリー {}%  ·  {}", s.battery, CHARGE[s.charge as usize]),
             _ => String::new(),
         };
         if self.header(ui, "HyperX Pulsefire Haste Wireless", &sub) {
-            let r = self.hx_load();
+            let r = self.hx_reload();
             self.report(r);
         }
         if let Err(e) = &self.hx {
@@ -598,7 +630,7 @@ impl DeviceHub {
         card(ui, "バッテリー", |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{}%", st.battery)).size(32.0).strong());
-                ui.label(RichText::new(st.charge).color(p.sub));
+                ui.label(RichText::new(CHARGE[st.charge as usize]).color(p.sub));
             });
             let c = match st.battery {
                 0..=15 => p.err,
@@ -830,7 +862,7 @@ mod tests {
     fn hx_dirty_tracks_changes() {
         let s = super::HxState {
             battery: 50,
-            charge: "放電中",
+            charge: 0,
             active: 0,
             enabled: [true, false, false, false, false],
             dpi: [800; 5],

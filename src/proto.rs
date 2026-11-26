@@ -43,8 +43,10 @@ impl Razer {
     fn cmd(&self, cls: u8, cmd: u8, size: u8, args: &[u8]) -> Res<[u8; 90]> {
         let mut out = [0u8; 91];
         out[1..].copy_from_slice(&razer_packet(cls, cmd, size, args));
-        // Synapse も同じ report を叩いているので、自分の応答が来るまで送り直す
-        for _ in 0..200 {
+        // Synapse も同じ report を叩いているので、自分の応答が来るまで送り直す。
+        // 普段は 1 回で通る。画面を長く止めないよう 300ms で打ち切る
+        let end = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < end {
             self.0.send_feature_report(&out).map_err(e)?;
             std::thread::sleep(Duration::from_millis(2));
             let mut buf = [0u8; 91];
@@ -142,9 +144,10 @@ impl HyperX {
         let r = self.req(&[0x46])?;
         Ok(r[3] == 2 || r[4] == 1) // byte3: 1=無線 2=有線, 無線なら byte4=1 で起動中
     }
-    pub fn battery(&self) -> Res<(u8, &'static str)> {
+    /// (残量 %, 充電状態 0=放電中 1=充電中 2=満充電)
+    pub fn battery(&self) -> Res<(u8, u8)> {
         let r = self.req(&[0x51])?;
-        Ok((r[4], ["放電中", "充電中", "満充電"][r[5].min(2) as usize]))
+        Ok((r[4], r[5].min(2)))
     }
     pub fn dpi(&self) -> Res<Dpi> {
         let r = self.req(&[0x53])?;
