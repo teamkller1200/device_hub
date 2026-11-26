@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Razer Huntsman Mini + HyperX Pulsefire Haste Wireless を一か所で管理する (egui, Fluent 風デザイン).
+mod notify;
 mod proto;
 mod single;
 mod startup;
@@ -313,6 +314,9 @@ struct DeviceHub {
     autostart: bool,
     /// --minimized 起動時に隠し続けるフレーム数。eframe は 1 フレーム目の後に必ずウィンドウを表示するため
     hide_frames: u8,
+    /// この残量 (%) 以下で通知。0 はオフ
+    low_threshold: u8,
+    low_notified: bool,
 }
 
 impl DeviceHub {
@@ -337,6 +341,8 @@ impl DeviceHub {
             last_poll: Instant::now(),
             quitting: false,
             autostart: startup::enabled(),
+            low_threshold: notify::threshold(),
+            low_notified: false,
             hide_frames: if std::env::args().any(|a| a == startup::MINIMIZED_ARG) { 2 } else { 0 },
         };
         let a = s.rz_load();
@@ -464,6 +470,24 @@ impl DeviceHub {
         if let Some(t) = &mut self.tray {
             t.update(p, charging, tip);
         }
+    }
+
+    fn check_low_battery(&mut self) {
+        let (Ok(_), Some(s), false) = (&self.hx, &self.hx_edit, self.hx_asleep) else { return };
+        let (battery, charging) = (s.battery, s.charge != 0); // 満充電もケーブル接続中
+        if notify::should_alert(&mut self.low_notified, battery, charging, self.low_threshold) {
+            if let Err(e) = notify::low_battery(battery) {
+                self.report(Err(format!("通知を出せませんでした: {e}")));
+            }
+        }
+    }
+
+    fn set_low_threshold(&mut self, v: u8) {
+        self.low_threshold = v;
+        self.low_notified = false; // 設定を変えたら、いま低ければすぐ知らせる
+        let r = notify::set_threshold(v);
+        let msg = if v == 0 { "残量の通知をオフにしました".to_string() } else { format!("残量が {v}% 以下になったら通知します") };
+        self.report(r.map(|_| msg));
     }
 
     fn hx_dirty(&self) -> bool {
@@ -627,6 +651,8 @@ impl DeviceHub {
             return;
         };
 
+        let mut low = self.low_threshold;
+        let mut low_new = None;
         card(ui, "バッテリー", |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{}%", st.battery)).size(32.0).strong());
@@ -638,7 +664,29 @@ impl DeviceHub {
                 _ => p.ok,
             };
             ui.add(egui::ProgressBar::new(st.battery as f32 / 100.0).fill(c).desired_height(6.0).desired_width(ui.available_width()));
+            ui.separator();
+            row(ui, "残量が少ないときに通知", "設定した残量以下になると Windows の通知でお知らせします", |ui| {
+                let mut on = low > 0;
+                if toggle(ui, &mut on).changed() {
+                    low_new = Some(if on { notify::DEFAULT_THRESHOLD } else { 0 });
+                }
+                if low > 0 {
+                    ui.add_space(12.0);
+                    let mut v = low;
+                    let r = ui.add(egui::Slider::new(&mut v, 5..=50).step_by(5.0).suffix(" % 以下"));
+                    low = v;
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        low_new = Some(v);
+                    }
+                }
+            });
         });
+        // スライダーはドラッグ中も表示だけ追従させ、保存は離したときだけ
+        if let Some(v) = low_new {
+            self.set_low_threshold(v);
+        } else {
+            self.low_threshold = low;
+        }
 
         card(ui, "DPI プロファイル", |ui| {
             ui.label(RichText::new("DPI ボタンで切り替わるのは「有効」なプロファイルだけです").small().color(p.sub));
@@ -729,6 +777,7 @@ impl eframe::App for DeviceHub {
             self.hx_poll_battery();
         }
         self.update_tray();
+        self.check_low_battery();
         ctx.request_repaint_after(POLL);
     }
 
