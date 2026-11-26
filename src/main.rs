@@ -665,7 +665,9 @@ impl DeviceHub {
             };
             ui.add(egui::ProgressBar::new(st.battery as f32 / 100.0).fill(c).desired_height(6.0).desired_width(ui.available_width()));
             ui.separator();
-            row(ui, "残量が少ないときに通知", "設定した残量以下になると Windows の通知でお知らせします", |ui| {
+            // 説明文が長くスライダーと重なるので、操作部品は次の行に置く
+            stacked(ui, "残量が少ないときに通知", "設定した残量以下になると Windows の通知でお知らせします");
+            ui.horizontal(|ui| {
                 let mut on = low > 0;
                 if toggle(ui, &mut on).changed() {
                     low_new = Some(if on { notify::DEFAULT_THRESHOLD } else { 0 });
