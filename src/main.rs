@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Razer Huntsman Mini + HyperX Pulsefire Haste Wireless を一か所で管理する (egui, Fluent 風デザイン).
 mod proto;
+mod startup;
 mod tray;
 
 use eframe::egui::{
@@ -296,6 +297,11 @@ struct DeviceHub {
     hx_led_dirty: bool,
     tray: Option<tray::Tray>,
     last_poll: Instant,
+    /// トレイの「終了」で true。これ以外の閉じる操作はトレイに隠すだけ
+    quitting: bool,
+    autostart: bool,
+    /// --minimized 起動時に隠し続けるフレーム数。eframe は 1 フレーム目の後に必ずウィンドウを表示するため
+    hide_frames: u8,
 }
 
 impl DeviceHub {
@@ -320,6 +326,9 @@ impl DeviceHub {
             hx_led_dirty: false,
             tray,
             last_poll: Instant::now(),
+            quitting: false,
+            autostart: startup::enabled(),
+            hide_frames: if std::env::args().any(|a| a == startup::MINIMIZED_ARG) { 2 } else { 0 },
         };
         let a = s.rz_load();
         let b = s.hx_load();
@@ -327,6 +336,7 @@ impl DeviceHub {
         if let Err(e) = a.and(b) {
             s.report(Err(e));
         }
+        s.update_tray();
         s
     }
 
@@ -664,6 +674,20 @@ impl DeviceHub {
 impl eframe::App for DeviceHub {
     // ウィンドウを最小化していても呼ばれるので、充電量の取得とトレイ更新はここで行う
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        use egui::ViewportCommand as V;
+        while let Some(cmd) = self.tray.as_ref().and_then(|t| t.cmds.try_recv().ok()) {
+            match cmd {
+                tray::TrayCmd::Show => {
+                    ctx.send_viewport_cmd(V::Visible(true));
+                    ctx.send_viewport_cmd(V::Minimized(false));
+                    ctx.send_viewport_cmd(V::Focus);
+                }
+                tray::TrayCmd::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(V::Close);
+                }
+            }
+        }
         if self.last_poll.elapsed() >= POLL {
             self.last_poll = Instant::now();
             self.hx_poll_battery();
@@ -674,6 +698,16 @@ impl eframe::App for DeviceHub {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let p = pal(ui);
+        if self.hide_frames > 0 {
+            self.hide_frames -= 1;
+            ui.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ui.ctx().request_repaint();
+        }
+        // ×ボタンでは終了せずトレイに隠す (トレイが作れなかった時は普通に終了)
+        if ui.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.is_some() {
+            ui.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ui.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let rz_status = match (&self.rz, &self.rz_info) {
             (Ok(_), Some(_)) => ("接続中".to_string(), p.ok),
             (Ok(_), None) => ("応答なし".into(), p.warn),
@@ -698,6 +732,24 @@ impl eframe::App for DeviceHub {
                 self.nav_item(ui, Page::Keyboard, IC_KEYBOARD, "Huntsman Mini", (&rz_status.0, rz_status.1));
                 ui.add_space(4.0);
                 self.nav_item(ui, Page::Mouse, IC_MOUSE, "Pulsefire Haste", (&hx_status.0, hx_status.1));
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("× で閉じてもタスクトレイに残ります").small().color(p.sub));
+                    ui.horizontal(|ui| {
+                        ui.label("Windows 起動時に開始");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut on = self.autostart;
+                            if toggle(ui, &mut on).changed() {
+                                let r = startup::set(on);
+                                if r.is_ok() {
+                                    self.autostart = on;
+                                }
+                                let msg = if on { "Windows 起動時に開始します" } else { "自動起動をオフにしました" };
+                                self.report(r.map(|_| msg.into()));
+                            }
+                        });
+                    });
+                });
             });
 
         if self.page == Page::Mouse && self.hx_edit.is_some() && !self.hx_asleep && self.hx_dirty() {
@@ -742,7 +794,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Device Hub")
             .with_inner_size([920.0, 680.0])
-            .with_min_inner_size([780.0, 520.0]),
+            .with_min_inner_size([780.0, 520.0])
+            .with_visible(!std::env::args().any(|a| a == startup::MINIMIZED_ARG)),
         ..Default::default()
     };
     eframe::run_native(
@@ -751,7 +804,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
             setup_style(&cc.egui_ctx);
-            Ok(Box::new(DeviceHub::new(tray::Tray::new())))
+            let tray = tray::Tray::new(&cc.egui_ctx);
+            cc.egui_ctx.request_repaint(); // 非表示起動でも logic を回して定期取得を始める
+            Ok(Box::new(DeviceHub::new(tray)))
         }),
     )
 }

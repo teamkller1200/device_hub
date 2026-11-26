@@ -1,5 +1,8 @@
-//! タスクトレイ用アイコン: 32x32 RGBA に充電量の数字と残量バーを描く.
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+//! タスクトレイ: 32x32 RGBA に充電量の数字と残量バーを描き、クリック/メニューを UI に伝える.
+use eframe::egui;
+use std::sync::mpsc::{Receiver, channel};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const SIZE: usize = 32;
 
@@ -84,16 +87,55 @@ fn icon(percent: Option<u8>, charging: bool) -> Option<Icon> {
     Icon::from_rgba(render(percent, charging), SIZE as u32, SIZE as u32).ok()
 }
 
+pub enum TrayCmd {
+    Show,
+    Quit,
+}
+
 pub struct Tray {
     icon: TrayIcon,
     shown: Option<(Option<u8>, bool, String)>,
+    pub cmds: Receiver<TrayCmd>,
 }
 
 impl Tray {
     /// イベントループのスレッド (eframe の起動コールバック内) で作ること.
-    pub fn new() -> Option<Self> {
-        let icon = TrayIconBuilder::new().with_icon(icon(None, false)?).with_tooltip("Device Hub").build().ok()?;
-        Some(Self { icon, shown: None })
+    /// 左クリックで「開く」、右クリックでメニュー (開く / 終了)。
+    pub fn new(ctx: &egui::Context) -> Option<Self> {
+        let menu = Menu::with_items(&[
+            &MenuItem::with_id("open", "開く", true, None),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("quit", "終了", true, None),
+        ])
+        .ok()?;
+        let icon = TrayIconBuilder::new()
+            .with_icon(icon(None, false)?)
+            .with_tooltip("Device Hub")
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()
+            .ok()?;
+
+        // ウィンドウが隠れている間は UI が止まっているので、イベントのたびに起こす
+        let (tx, cmds) = channel();
+        let (tx2, ctx2) = (tx.clone(), ctx.clone());
+        let ctx = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                let _ = tx.send(TrayCmd::Show);
+                ctx.request_repaint();
+            }
+        }));
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+            let cmd = match e.id().0.as_str() {
+                "open" => TrayCmd::Show,
+                "quit" => TrayCmd::Quit,
+                _ => return,
+            };
+            let _ = tx2.send(cmd);
+            ctx2.request_repaint();
+        })));
+        Some(Self { icon, shown: None, cmds })
     }
 
     /// 変化があった時だけアイコンとツールチップを差し替える.
