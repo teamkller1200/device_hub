@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Razer Huntsman Mini + HyperX Pulsefire Haste Wireless を一か所で管理する (egui, Fluent 風デザイン).
 mod proto;
+mod tray;
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout, Margin,
@@ -9,6 +10,9 @@ use eframe::egui::{
 use proto::{HX_POLL, HyperX, Razer, Res};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// トレイの充電量を更新する間隔
+const POLL: Duration = Duration::from_secs(60);
 
 // ------------------------------------------------------------ テーマ (WinUI 3 / Fluent の配色を参考)
 #[derive(Clone, Copy)]
@@ -290,10 +294,12 @@ struct DeviceHub {
     hx_saved: Option<HxState>,
     hx_edit: Option<HxState>,
     hx_led_dirty: bool,
+    tray: Option<tray::Tray>,
+    last_poll: Instant,
 }
 
 impl DeviceHub {
-    fn new() -> Self {
+    fn new(tray: Option<tray::Tray>) -> Self {
         let (rz, hx) = match hidapi::HidApi::new() {
             Ok(api) => (Razer::open(&api), HyperX::open(&api)),
             Err(e) => (Err(e.to_string()), Err(e.to_string())),
@@ -312,6 +318,8 @@ impl DeviceHub {
             hx_saved: None,
             hx_edit: None,
             hx_led_dirty: false,
+            tray,
+            last_poll: Instant::now(),
         };
         let a = s.rz_load();
         let b = s.hx_load();
@@ -376,6 +384,40 @@ impl DeviceHub {
         self.hx_edit = Some(st);
         self.hx_led_dirty = false;
         Ok("マウスを読み込みました".into())
+    }
+
+    /// 定期取得: バッテリーだけ読む (編集中の値は触らない)。まだ未読込なら全部読む.
+    fn hx_poll_battery(&mut self) {
+        let Ok(hx) = &self.hx else { return };
+        match hx.awake() {
+            Ok(false) => self.hx_asleep = true,
+            Ok(true) if self.hx_edit.is_none() || self.hx_asleep => {
+                let _ = self.hx_load();
+            }
+            Ok(true) => {
+                if let Ok((b, c)) = hx.battery() {
+                    for s in [&mut self.hx_edit, &mut self.hx_saved].into_iter().flatten() {
+                        s.battery = b;
+                        s.charge = c;
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn update_tray(&mut self) {
+        let (p, charging, tip) = match (&self.hx, &self.hx_edit) {
+            (Err(_), _) => (None, false, "HyperX: 未接続".to_string()),
+            _ if self.hx_asleep => (None, false, "HyperX: スリープ中".into()),
+            (Ok(_), Some(s)) => {
+                (Some(s.battery), s.charge == "充電中", format!("HyperX Pulsefire Haste: {}%（{}）", s.battery, s.charge))
+            }
+            _ => (None, false, "HyperX: 応答なし".into()),
+        };
+        if let Some(t) = &mut self.tray {
+            t.update(p, charging, tip);
+        }
     }
 
     fn hx_dirty(&self) -> bool {
@@ -620,6 +662,16 @@ impl DeviceHub {
 }
 
 impl eframe::App for DeviceHub {
+    // ウィンドウを最小化していても呼ばれるので、充電量の取得とトレイ更新はここで行う
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_poll.elapsed() >= POLL {
+            self.last_poll = Instant::now();
+            self.hx_poll_battery();
+        }
+        self.update_tray();
+        ctx.request_repaint_after(POLL);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let p = pal(ui);
         let rz_status = match (&self.rz, &self.rz_info) {
@@ -699,7 +751,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
             setup_style(&cc.egui_ctx);
-            Ok(Box::new(DeviceHub::new()))
+            Ok(Box::new(DeviceHub::new(tray::Tray::new())))
         }),
     )
 }
