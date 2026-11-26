@@ -1,0 +1,21 @@
+# Device Hub
+
+Razer Huntsman Mini（キーボード）と HyperX Pulsefire Haste Wireless（マウス）を 1 つの画面で管理する Windows アプリ。Rust + egui 製。
+
+- キーボード: ライティング効果（単色・呼吸・スペクトラム・ウェーブ・消灯）、明るさ
+- マウス: バッテリー、DPI プロファイル ×5、ポーリングレート、リフトオフ距離、LED 色（本体に保存）
+
+## ビルド
+
+```
+cargo build --release
+```
+
+`target/release/device_hub.exe` を実行します。
+
+## プロトコル
+
+- Razer: 90 バイトの HID feature report（OpenRazer 準拠、transaction id 0x1F）
+- HyperX: 64 バイトの HID output/input report（[okms/haste-control](https://github.com/okms/haste-control) の解析資料を参照）
+
+Razer Synapse の Chroma が動いていると、キーボードのライティングは上書きされることがあります。
