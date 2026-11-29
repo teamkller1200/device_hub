@@ -959,7 +959,11 @@ impl eframe::App for DeviceHub {
 fn main() -> eframe::Result {
     let minimized = std::env::args().any(|a| a == startup::MINIMIZED_ARG);
     // 既に起動中なら、そちらのウィンドウを出してもらって終わる (自動起動の重複は何もしない)
-    let Some(instance) = single::claim(!minimized) else { return Ok(()) };
+    settings::log(&format!("start args={:?} autostart_registered={}", std::env::args().skip(1).collect::<Vec<_>>(), startup::enabled()));
+    let Some(instance) = single::claim(!minimized) else {
+        settings::log("exit: already running");
+        return Ok(());
+    };
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Device Hub")
@@ -968,7 +972,7 @@ fn main() -> eframe::Result {
             .with_visible(!minimized),
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         "Device Hub",
         opts,
         Box::new(|cc| {
@@ -976,6 +980,9 @@ fn main() -> eframe::Result {
             setup_style(&cc.egui_ctx);
             let (tx, cmds) = std::sync::mpsc::channel();
             let tray = tray::Tray::new(&cc.egui_ctx, tx.clone());
+            if tray.is_none() {
+                settings::log("tray icon could not be created");
+            }
             let ctx = cc.egui_ctx.clone();
             instance.listen(move || {
                 let _ = tx.send(tray::TrayCmd::Show);
@@ -985,7 +992,9 @@ fn main() -> eframe::Result {
             cc.egui_ctx.request_repaint(); // 非表示起動でも logic を回して定期取得を始める
             Ok(Box::new(DeviceHub::new(tray, cmds)))
         }),
-    )
+    );
+    settings::log(&format!("exit: {r:?}"));
+    r
 }
 
 #[cfg(test)]

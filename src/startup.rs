@@ -13,6 +13,7 @@ pub fn enabled() -> bool {
 
 /// 有効にすると、いま実行中の exe のパスを登録する.
 pub fn set(on: bool) -> Res<()> {
+    crate::settings::log(&format!("autostart set {on}"));
     let key = CURRENT_USER.create(RUN).map_err(|e| e.to_string())?;
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
