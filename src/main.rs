@@ -16,8 +16,8 @@ use proto::{HX_POLL, HyperX, Razer, Res, reopen};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// トレイの充電量を更新する間隔
-const POLL: Duration = Duration::from_secs(60);
+/// トレイの充電量を更新する間隔。1 回は 2 リクエスト (数 ms) なので 10 秒ごとでも負荷にならない
+const POLL: Duration = Duration::from_secs(10);
 
 // ------------------------------------------------------------ テーマ (WinUI 3 / Fluent の配色を参考)
 #[derive(Clone, Copy)]

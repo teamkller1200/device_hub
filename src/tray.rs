@@ -73,7 +73,8 @@ pub fn render(percent: Option<u8>, charging: bool) -> Vec<u8> {
         Some(_) => [0x4C, 0xC2, 0x4A, 255],
         None => [0x80, 0x80, 0x80, 255],
     };
-    let filled = 2 + (28 * percent.unwrap_or(0) as usize).div_ceil(100);
+    // 充電中は残量が少ないと青がほとんど見えないので、バー全体を青にする (残量は数字で分かる)
+    let filled = if charging { SIZE } else { 2 + (28 * percent.unwrap_or(0) as usize).div_ceil(100) };
     for y in 27..31 {
         for x in 1..31 {
             let edge = y == 27 || y == 30 || x == 1 || x == 30;
